@@ -1,0 +1,25 @@
+{
+  "name": "plane-cli",
+  "version": "0.1.0",
+  "description": "Small Bun + TypeScript CLI for routine Plane (issue tracker) operations",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "plane": "./plane.ts"
+  },
+  "scripts": {
+    "plane": "bun ./plane.ts",
+    "typecheck": "bunx --bun tsc --noEmit",
+    "test": "bun test"
+  },
+  "keywords": [
+    "plane",
+    "issue-tracker",
+    "cli",
+    "bun"
+  ],
+  "devDependencies": {
+    "@types/bun": "1.3.14",
+    "typescript": "7.0.2"
+  }
+}
