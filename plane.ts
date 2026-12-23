@@ -69,6 +69,17 @@ type IssueComment = {
   actor?: string;
 };
 
+// One field change. State, label and assignee values are names; description values are whole HTML bodies.
+type IssueActivity = {
+  verb?: string;
+  field?: string | null;
+  old_value?: string | null;
+  new_value?: string | null;
+  comment?: string;
+  created_at?: string;
+  actor?: string;
+};
+
 type IssueFilter = {
   stateIds?: string[];
   labelIds?: string[];
@@ -136,6 +147,7 @@ const COMMANDS: Record<string, CommandSpec> = {
   "issues state": { flags: ["project"], minArgs: 2 },
   "issues comment": { flags: ["project", "file"], minArgs: 1, maxArgs: 2 },
   "issues comments": { flags: ["project"], minArgs: 1, maxArgs: 1 },
+  "issues history": { flags: ["project"], minArgs: 1, maxArgs: 1 },
   "issues attach": { flags: ["project", "type"], minArgs: 2, maxArgs: 2 },
   "issues attachments": { flags: ["project", "download"], minArgs: 1, maxArgs: 1 },
   "issues delete": { flags: ["project"], minArgs: 1, maxArgs: 1 },
@@ -340,6 +352,10 @@ class Plane {
 
   issueComments(projectId: string, issueId: string): Promise<IssueComment[]> {
     return this.allPages<IssueComment>(`/api/v1/workspaces/${this.workspace}/projects/${encodeURIComponent(projectId)}/work-items/${encodeURIComponent(issueId)}/comments/`);
+  }
+
+  issueActivities(projectId: string, issueId: string): Promise<IssueActivity[]> {
+    return this.allPages<IssueActivity>(`/api/v1/workspaces/${this.workspace}/projects/${encodeURIComponent(projectId)}/work-items/${encodeURIComponent(issueId)}/activities/`);
   }
 
   createIssueComment(projectId: string, issueId: string, html: string): Promise<IssueComment> {
@@ -922,6 +938,19 @@ function printIssueDetail(label: string, issue: IssueDetail, attachments: Attach
   printAttachments(attachments);
 }
 
+function describeActivity({ verb, field, old_value: before, new_value: after, comment }: IssueActivity): string {
+  if (!field) return comment ?? verb ?? "";
+  if (field === "description") return "edited the description";
+  // Attachment values are storage keys: WORKSPACE/32-hex-chars-NAME.
+  if (field === "attachment") return `${verb} attachment ${(after || before || "").replace(/^.*\/[0-9a-f]{32}-/, "")}`.trim();
+  if (field === "labels" || field === "assignees") return `${field}: ${after ? `added ${after}` : `removed ${before}`}`;
+  return `${field.replace(/_/g, " ")}: ${before || "none"} → ${after || "none"}`;
+}
+
+function byCreatedAt(left: { created_at?: string }, right: { created_at?: string }): number {
+  return (left.created_at ?? "").localeCompare(right.created_at ?? "");
+}
+
 function printStates(data: PlaneList<State>): void {
   for (const state of results<State>(data)) {
     print(`${String(state.name ?? "").padEnd(20)} ${state.id}  ${state.group ?? ""}`);
@@ -954,6 +983,7 @@ Usage:
   plane [--json] issues comment ISSUE TEXT [--project PROJECT]
   plane [--json] issues comment ISSUE --file FILE.md [--project PROJECT]
   plane [--json] issues comments ISSUE [--project PROJECT]
+  plane [--json] issues history ISSUE [--project PROJECT]
   plane [--json] issues attach ISSUE FILE [--project PROJECT] [--type MIME]
   plane [--json] issues attachments ISSUE [--project PROJECT] [--download DIR]
   plane [--json] issues delete ISSUE [--project PROJECT]
@@ -1216,7 +1246,7 @@ async function main(): Promise<void> {
   if (issueCmd === "comments") {
     const [{ id: issueId, projectId }] = await resolveIssues(api, positional, projectFlag);
     const comments = await api.issueComments(projectId, issueId);
-    comments.sort((left, right) => (left.created_at ?? "").localeCompare(right.created_at ?? ""));
+    comments.sort(byCreatedAt);
     if (json) {
       printJson(comments as JsonValue);
       return;
@@ -1226,6 +1256,25 @@ async function main(): Promise<void> {
     print(comments
       .map((comment) => `${shortTime(comment.created_at)}  ${names.get(comment.actor) ?? comment.actor ?? ""}\n${htmlToText(comment.comment_html ?? "")}`)
       .join("\n\n"));
+    return;
+  }
+
+  if (issueCmd === "history") {
+    const [{ id: issueId, projectId }] = await resolveIssues(api, positional, projectFlag);
+    // Plane leaves comments out of the activity feed, so they are merged in.
+    const [activities, comments] = await Promise.all([api.issueActivities(projectId, issueId), api.issueComments(projectId, issueId)]);
+    const events: (IssueActivity | IssueComment)[] = [...activities, ...comments].sort(byCreatedAt);
+    if (json) {
+      printJson(events as JsonValue);
+      return;
+    }
+    const names = new Map((await api.allMembers()).map(flattenMember).map((member) => [member.id, member.display_name]));
+    for (const event of events) {
+      const what = "comment_html" in event
+        ? `commented:\n${htmlToText(event.comment_html ?? "").replace(/^(?=.)/gm, "    ")}`
+        : describeActivity(event);
+      print(`${shortTime(event.created_at)}  ${names.get(event.actor) ?? event.actor ?? ""}  ${what}`);
+    }
     return;
   }
 

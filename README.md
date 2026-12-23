@@ -48,6 +48,7 @@ PLANE_API_TOKEN=plane_api_...
 ./plane.ts issues comment DEMO-123 "Verified on **staging**"
 ./plane.ts issues comment DEMO-123 --file notes.md
 ./plane.ts issues comments DEMO-123
+./plane.ts issues history DEMO-123
 ./plane.ts issues attach DEMO-123 ./report.csv --project DEMO
 ./plane.ts issues attachments DEMO-123 --project DEMO
 ./plane.ts issues attachments DEMO-123 --project DEMO --download ./attachments
@@ -71,6 +72,8 @@ Project values can be a project UUID, identifier, or exact project name. State v
 `issues update` and `issues state` accept several keys or UUIDs. Every issue, state, name and label is resolved before the first write, so a typo changes nothing. If a write then fails it is reported, the rest still run, and the exit code is 1. `--name` and `--description` take a single issue. With `--json`, one issue prints an object and several print an array.
 
 `issues comment` takes Markdown as an argument or from `--file` (`-` for stdin) and posts it as HTML; raw HTML in the text is escaped. `issues comments` prints them oldest first.
+
+`issues history` prints an issue's timeline, oldest first: field changes plus comments, which Plane keeps out of its activity feed. A description edit is listed without its text. `--json` prints the raw activity and comment objects in one array; comments are the ones with `comment_html`.
 
 `issues attach` uploads a file as an issue attachment (create record → presigned storage upload → confirm). The MIME type is detected from the file extension, falling back to `application/octet-stream` — Plane rejects an empty type with 400 "Invalid file type". Override with `--type MIME`. Files over the server limit (~5MB by default) are rejected with a 413.
 

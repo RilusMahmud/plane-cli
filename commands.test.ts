@@ -47,6 +47,14 @@ const server = Bun.serve({
       { id: id(41), actor: id(31), created_at: "2026-01-02T10:00:00Z", comment_html: "<p>second</p>" },
       { id: id(40), actor: id(30), created_at: "2026-01-01T10:00:00Z", comment_html: "<p>first</p>" },
     ]);
+    if (path.endsWith("/activities/")) return page([
+      { actor: id(30), created_at: "2026-01-01T09:00:00Z", verb: "created", field: null, comment: "created the issue" },
+      { actor: id(30), created_at: "2026-01-01T09:01:00Z", verb: "updated", field: "state", old_value: "Todo", new_value: "QA" },
+      { actor: id(31), created_at: "2026-01-01T11:00:00Z", verb: "updated", field: "labels", old_value: "BACKEND", new_value: "" },
+      { actor: id(31), created_at: "2026-01-01T11:01:00Z", verb: "updated", field: "description", old_value: "<p>a</p>", new_value: "<p>b</p>" },
+      { actor: id(31), created_at: "2026-01-01T11:02:00Z", verb: "created", field: "attachment", new_value: `${PROJECT}/${"a".repeat(32)}-shot-1.png` },
+      { actor: id(31), created_at: "2026-01-01T11:03:00Z", verb: "updated", field: "start_date", old_value: "", new_value: "2026-02-01" },
+    ]);
     if (path.endsWith("/issue-attachments/")) return Response.json([]);
     if (path === `projects/${PROJECT}/work-items/`) {
       // Two pages, so a filter that reads only the first one is caught.
@@ -138,6 +146,22 @@ describe("comments", () => {
   test("lists oldest first with author names", async () => {
     expect((await plane("issues", "comments", "DEMO-1")).out).toBe("2026-01-01 10:00  jane\nfirst\n\n2026-01-02 10:00  janet\nsecond\n");
   });
+});
+
+test("issues history merges comments into the activity feed in time order", async () => {
+  expect((await plane("issues", "history", "DEMO-1")).out.trimEnd().split("\n")).toEqual([
+    "2026-01-01 09:00  jane  created the issue",
+    "2026-01-01 09:01  jane  state: Todo → QA",
+    "2026-01-01 10:00  jane  commented:",
+    "    first",
+    "2026-01-01 11:00  janet  labels: removed BACKEND",
+    "2026-01-01 11:01  janet  edited the description",
+    "2026-01-01 11:02  janet  created attachment shot-1.png",
+    "2026-01-01 11:03  janet  start date: none → 2026-02-01",
+    "2026-01-02 10:00  janet  commented:",
+    "    second",
+  ]);
+  expect(JSON.parse((await plane("--json", "issues", "history", "DEMO-1")).out)).toHaveLength(8);
 });
 
 test("issues get prints text by default and keeps JSON under --json", async () => {
