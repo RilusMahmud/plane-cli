@@ -34,14 +34,20 @@ PLANE_API_TOKEN=plane_api_...
 ./plane.ts members jane            # filter by display name or email substring
 ./plane.ts states --project DEMO
 ./plane.ts issues list --project DEMO
+./plane.ts issues list --project DEMO --open --label BACKEND --assignee jane
+./plane.ts issues list --project DEMO --state "In Progress"
+./plane.ts issues list --project DEMO --all
 ./plane.ts issues mine
 ./plane.ts issues mine --project DEMO
-./plane.ts issues mine --assignee <user-uuid>
+./plane.ts issues mine --assignee jane
 ./plane.ts issues search "routing" --project DEMO
-./plane.ts issues get DEMO-123 --project DEMO
+./plane.ts issues get DEMO-123             # readable text; --json for the full object
 ./plane.ts issues create --project DEMO --name "Fix login redirect" --description "Loop after OAuth callback" --priority medium --state Todo
-./plane.ts issues update DEMO-123 --project DEMO --state "In Progress"
-./plane.ts issues state DEMO-123 "Done" --project DEMO
+./plane.ts issues update DEMO-123 DEMO-124 --state QA --assignee jane
+./plane.ts issues state DEMO-123 DEMO-124 "Done"
+./plane.ts issues comment DEMO-123 "Verified on **staging**"
+./plane.ts issues comment DEMO-123 --file notes.md
+./plane.ts issues comments DEMO-123
 ./plane.ts issues attach DEMO-123 ./report.csv --project DEMO
 ./plane.ts issues attachments DEMO-123 --project DEMO
 ./plane.ts issues attachments DEMO-123 --project DEMO --download ./attachments
@@ -56,13 +62,21 @@ You can also run commands through Bun:
 bun run plane -- projects
 ```
 
-Project values can be a project UUID, identifier, or exact project name. State values can be a state UUID or exact state name.
+Project values can be a project UUID, identifier, or exact project name. State values can be a state UUID or exact state name. An issue given as a key (`DEMO-123`) takes its project from the prefix; `--project` is then optional and, if passed, must match.
+
+`--assignee` takes `me`, a display name, email, full name or UUID; `--label` takes a name or UUID. An exact match wins over a substring, and an ambiguous or unknown name is an error. On `create` and `update` both flags are repeatable and replace the current set.
+
+`issues list` filters (`--state`, `--label`, `--assignee`, `--open`) and `--all` walk every page and filter client-side, because the server ignores these as query parameters. `--state` also accepts a group (`backlog`, `unstarted`, `started`, `completed`, `cancelled`); `--open` leaves out completed and cancelled. Repeated values of one flag match any; different flags must all match. `--per-page` and `--cursor` are rejected next to them.
+
+`issues update` and `issues state` accept several keys or UUIDs. Every issue, state, name and label is resolved before the first write, so a typo changes nothing. If a write then fails it is reported, the rest still run, and the exit code is 1. `--name` and `--description` take a single issue. With `--json`, one issue prints an object and several print an array.
+
+`issues comment` takes Markdown as an argument or from `--file` (`-` for stdin) and posts it as HTML; raw HTML in the text is escaped. `issues comments` prints them oldest first.
 
 `issues attach` uploads a file as an issue attachment (create record → presigned storage upload → confirm). The MIME type is detected from the file extension, falling back to `application/octet-stream` — Plane rejects an empty type with 400 "Invalid file type". Override with `--type MIME`. Files over the server limit (~5MB by default) are rejected with a 413.
 
 `issues attachments` lists an issue's attachments (id, size, MIME type, name). Add `--download DIR` to save them all into `DIR` (created if missing); the last column then shows the saved path, and `--json` adds a `path` field. Files already in `DIR` with the same name are overwritten. Only the basename of each attachment name is used, and a name repeated within the issue is prefixed with the attachment id. The API key is sent to Plane only — the presigned storage URL is fetched without it.
 
-`issues mine` lists all work items assigned to the authenticated API user across every accessible project. Use `--project` to limit it to one project, or `--assignee <user-uuid>` to check another member. This intentionally uses API-key compatible project work-item endpoints and client-side assignee filtering, because Plane's web `/api/workspaces/.../user-issues/...` route is cookie-authenticated and rejects API keys.
+`issues mine` lists all work items assigned to the authenticated API user across every accessible project. Use `--project` to limit it to one project, or `--assignee` to check another member. This intentionally uses API-key compatible project work-item endpoints and client-side assignee filtering, because Plane's web `/api/workspaces/.../user-issues/...` route is cookie-authenticated and rejects API keys.
 
 ## Telegram notifications
 

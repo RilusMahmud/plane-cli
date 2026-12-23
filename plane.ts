@@ -3,6 +3,7 @@
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { htmlToText, markdownToHtml, stripControls } from "./format.ts";
 import { env, escapeHtml } from "./shared.ts";
 import type { JsonValue, JsonObject } from "./shared.ts";
 
@@ -23,9 +24,16 @@ type User = {
   id?: string;
 };
 
+type Label = {
+  id?: string;
+  name?: string;
+};
+
 type Member = {
   id?: string;
   display_name?: string;
+  first_name?: string;
+  last_name?: string;
   email?: string;
   member?: Member;
 };
@@ -41,12 +49,39 @@ type Issue = {
   priority?: string;
   sort_order?: number;
   assignees?: User[];
+  labels?: Label[];
+};
+
+// Single-issue endpoint with state, assignees and labels expanded.
+type IssueDetail = Omit<Issue, "assignees"> & {
+  assignees?: Member[];
+  description_html?: string;
+  start_date?: string | null;
+  target_date?: string | null;
+  created_at?: string;
+  updated_at?: string;
+};
+
+type IssueComment = {
+  id?: string;
+  comment_html?: string;
+  created_at?: string;
+  actor?: string;
+};
+
+type IssueFilter = {
+  stateIds?: string[];
+  labelIds?: string[];
+  assigneeIds?: string[];
+  open?: boolean;
 };
 
 type PickedIssue = {
   id: string;
   label: string;
 };
+
+type ResolvedIssue = PickedIssue & { projectId: string };
 
 type UploadData = {
   url?: string;
@@ -75,6 +110,7 @@ type PlaneList<T> = {
 };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const KEY_RE = /^([a-z0-9]+)-(\d+)$/i;
 const PRIORITIES = new Set(["urgent", "high", "medium", "low", "none"]);
 // Flags allowed on every command.
 const GLOBAL_FLAGS = new Set(["json", "yes", "help"]);
@@ -91,13 +127,15 @@ const COMMANDS: Record<string, CommandSpec> = {
   projects: { flags: ["per-page", "cursor"], maxArgs: 0 },
   members: { flags: ["per-page", "cursor"], maxArgs: 1 },
   states: { flags: ["project"], maxArgs: 0 },
-  "issues list": { flags: ["project", "per-page", "cursor"], maxArgs: 0 },
+  "issues list": { flags: ["project", "per-page", "cursor", "state", "label", "assignee", "open", "all"], maxArgs: 0 },
   "issues mine": { flags: ["project", "assignee"], maxArgs: 0 },
   "issues search": { flags: ["project", "limit"], minArgs: 1, joinsPositionals: true },
   "issues get": { flags: ["project"], minArgs: 1, maxArgs: 1 },
   "issues create": { flags: ["project", "name", "description", "priority", "state", "assignee", "label", "start-date", "target-date"], maxArgs: 0 },
-  "issues update": { flags: ["project", "name", "description", "priority", "state", "assignee", "label", "start-date", "target-date"], minArgs: 1, maxArgs: 1 },
-  "issues state": { flags: ["project"], minArgs: 2, maxArgs: 2 },
+  "issues update": { flags: ["project", "name", "description", "priority", "state", "assignee", "label", "start-date", "target-date"], minArgs: 1 },
+  "issues state": { flags: ["project"], minArgs: 2 },
+  "issues comment": { flags: ["project", "file"], minArgs: 1, maxArgs: 2 },
+  "issues comments": { flags: ["project"], minArgs: 1, maxArgs: 1 },
   "issues attach": { flags: ["project", "type"], minArgs: 2, maxArgs: 2 },
   "issues attachments": { flags: ["project", "download"], minArgs: 1, maxArgs: 1 },
   "issues delete": { flags: ["project"], minArgs: 1, maxArgs: 1 },
@@ -124,6 +162,9 @@ const FLAG_OPTIONS = {
   "json-body": { type: "string" },
   type: { type: "string" },
   download: { type: "string" },
+  file: { type: "string" },
+  open: { type: "boolean" },
+  all: { type: "boolean" },
 } as const;
 
 type ParsedCliArgs = {
@@ -248,6 +289,14 @@ class Plane {
     });
   }
 
+  project(projectId: string): Promise<Project> {
+    return this.request("GET", `/api/v1/workspaces/${this.workspace}/projects/${encodeURIComponent(projectId)}/`);
+  }
+
+  labels(projectId: string): Promise<Label[]> {
+    return this.allPages<Label>(`/api/v1/workspaces/${this.workspace}/projects/${encodeURIComponent(projectId)}/labels/`);
+  }
+
   states(projectId: string, perPage = 100): Promise<PlaneList<State>> {
     return this.request("GET", `/api/v1/workspaces/${this.workspace}/projects/${encodeURIComponent(projectId)}/states/`, {
       per_page: perPage,
@@ -286,6 +335,16 @@ class Plane {
 
   deleteIssue(projectId: string, issueId: string): Promise<JsonValue> {
     return this.request("DELETE", `/api/v1/workspaces/${this.workspace}/projects/${encodeURIComponent(projectId)}/work-items/${encodeURIComponent(issueId)}/`);
+  }
+
+  issueComments(projectId: string, issueId: string): Promise<IssueComment[]> {
+    return this.allPages<IssueComment>(`/api/v1/workspaces/${this.workspace}/projects/${encodeURIComponent(projectId)}/work-items/${encodeURIComponent(issueId)}/comments/`);
+  }
+
+  createIssueComment(projectId: string, issueId: string, html: string): Promise<IssueComment> {
+    return this.request("POST", `/api/v1/workspaces/${this.workspace}/projects/${encodeURIComponent(projectId)}/work-items/${encodeURIComponent(issueId)}/comments/`, undefined, {
+      comment_html: html,
+    });
   }
 
   createIssueAttachment(projectId: string, issueId: string, payload: JsonObject): Promise<AttachmentResponse> {
@@ -334,6 +393,17 @@ class Plane {
 
   advancedSearchIssues(payload: JsonObject): Promise<JsonValue> {
     return this.request("POST", `/api/v1/workspaces/${this.workspace}/work-items/advanced-search/`, undefined, payload);
+  }
+
+  private async allPages<T>(path: string): Promise<T[]> {
+    const items: T[] = [];
+    let cursor: string | undefined;
+    do {
+      const page: PlaneList<T> = await this.request("GET", path, { per_page: 100, cursor });
+      items.push(...results<T>(page));
+      cursor = page.next_page_results ? page.next_cursor : undefined;
+    } while (cursor);
+    return items;
   }
 
   async allProjects(): Promise<Project[]> {
@@ -471,6 +541,71 @@ async function pickState(api: Plane, projectId: string, value?: string): Promise
   throw new CliError(`State '${value}' is ambiguous: ${names}`, 3);
 }
 
+// Filter variant of pickState: a group name ("completed") means every state in that group.
+async function pickStates(api: Plane, projectId: string, value: string): Promise<string[]> {
+  if (!value) throw new CliError("--state must not be empty", 2);
+  if (UUID_RE.test(value)) return [value];
+  const states = results<State>(await api.states(projectId));
+  const lowered = value.toLowerCase();
+  if (!states.some((state) => state.name?.toLowerCase() === lowered)) {
+    const group = states.filter((state) => state.group?.toLowerCase() === lowered);
+    if (group.length > 0) return group.flatMap((state) => state.id ?? []);
+  }
+  return [pickByName(states, value, "state", (state) => [state.name])];
+}
+
+// Exact match on any of an item's names wins over a substring match; anything but one hit is an error.
+function pickByName<T extends { id?: string }>(items: T[], value: string, kind: string, namesOf: (item: T) => (string | undefined)[]): string {
+  const lowered = value.toLowerCase();
+  const exact = items.filter((item) => namesOf(item).some((name) => name?.toLowerCase() === lowered));
+  const matches = exact.length > 0 ? exact : items.filter((item) => namesOf(item).some((name) => name?.toLowerCase().includes(lowered)));
+  if (matches.length === 1 && matches[0].id) return matches[0].id;
+
+  const names = (list: T[]) => list.map((item) => namesOf(item)[0]).join(", ");
+  if (matches.length === 0) throw new CliError(`No ${kind} matched '${value}'. Available: ${names(items)}`, 3);
+  throw new CliError(`${kind} '${value}' is ambiguous: ${names(matches)}`, 3);
+}
+
+function memberNames(member: Member): (string | undefined)[] {
+  return [member.display_name, member.email, [member.first_name, member.last_name].filter(Boolean).join(" ")];
+}
+
+// Resolves --assignee values: UUID, "me", or a member's display name, email or full name.
+async function pickMembers(api: Plane, values: string[]): Promise<string[]> {
+  let members: Member[] | undefined;
+  const ids: string[] = [];
+  for (const value of rejectEmpty(values, "--assignee")) {
+    if (UUID_RE.test(value)) {
+      ids.push(value);
+    } else if (value.toLowerCase() === "me") {
+      const me = (await api.me()) as User;
+      if (!me.id) throw new CliError("Could not resolve current user id.", 4);
+      ids.push(me.id);
+    } else {
+      members ??= (await api.allMembers()).map(flattenMember);
+      ids.push(pickByName(members, value, "member", memberNames));
+    }
+  }
+  return ids;
+}
+
+async function pickLabels(api: Plane, projectId: string, values: string[]): Promise<string[]> {
+  if (rejectEmpty(values, "--label").every((value) => UUID_RE.test(value))) return values;
+  const labels = await api.labels(projectId);
+  return values.map((value) => (UUID_RE.test(value) ? value : pickByName(labels, value, "label", (label) => [label.name])));
+}
+
+// Within one flag any value matches; different flags must all match. The server ignores these as query params.
+function filterIssues(issues: Issue[], { stateIds, labelIds, assigneeIds, open }: IssueFilter): Issue[] {
+  const hits = (wanted: string[] | undefined, items: { id?: string }[] = []) =>
+    !wanted || items.some((item) => item.id !== undefined && wanted.includes(item.id));
+  return issues.filter((issue) => {
+    const state = typeof issue.state === "object" ? issue.state : { id: issue.state };
+    if (open && (state.group === "completed" || state.group === "cancelled")) return false;
+    return hits(stateIds, [state]) && hits(labelIds, issue.labels) && hits(assigneeIds, issue.assignees);
+  });
+}
+
 function issueLabel(issue: Issue): string {
   const projectIdentifier = issue.project__identifier ?? issue.project_identifier;
   const prefix = projectIdentifier ? `${projectIdentifier}-` : "";
@@ -483,12 +618,12 @@ async function pickIssue(api: Plane, projectId: string, value: string): Promise<
 
   const found = results<Issue>(await api.searchIssues(value, projectId, 10));
   const lowered = value.toLowerCase();
-  const keyMatch = /^[a-z0-9]+-(\d+)$/i.exec(value);
+  const keyMatch = KEY_RE.exec(value);
   const exact = found.filter((issue) => {
     const projectIdentifier = issue.project__identifier ?? issue.project_identifier;
     const ident = `${projectIdentifier}-${issue.sequence_id}`.toLowerCase();
     if (lowered === ident || value === String(issue.sequence_id)) return true;
-    return !projectIdentifier && keyMatch?.[1] === String(issue.sequence_id);
+    return !projectIdentifier && keyMatch?.[2] === String(issue.sequence_id);
   });
   if (exact.length === 1 && exact[0].id) return { id: exact[0].id, label: issueLabel(exact[0]) };
 
@@ -504,6 +639,75 @@ async function pickIssue(api: Plane, projectId: string, value: string): Promise<
 
   const names = found.map((issue) => issueLabel(issue)).join(", ");
   throw new CliError(`Issue '${value}' is ambiguous: ${names}`, 3);
+}
+
+// Resolves issue arguments, taking the project from a KEY-123 prefix so --project is only needed for other forms.
+// Several arguments must be keys or UUIDs: free text there is most likely an unquoted state name.
+async function resolveIssues(api: Plane, values: string[], projectFlag?: string): Promise<ResolvedIssue[]> {
+  const loose = values.length > 1 ? values.find((value) => !KEY_RE.test(value) && !UUID_RE.test(value)) : undefined;
+  if (loose !== undefined) {
+    throw new CliError(`With several issues each must be a key or UUID, got '${loose}'. Quote a state name that has spaces.`, 2);
+  }
+
+  const flagProject = projectFlag === undefined ? undefined : await pickProject(api, projectFlag);
+  const resolved: ResolvedIssue[] = [];
+  for (const value of values) {
+    const key = KEY_RE.exec(value);
+    let found: Issue | undefined;
+    if (key) {
+      try {
+        found = (await api.issueByKey(value.toUpperCase())) as Issue;
+      } catch (error) {
+        // 404: no such issue, or a server without this endpoint. 403: unknown prefix. The search below settles which.
+        if (!(error instanceof CliError) || !/^Plane API 40[34] /.test(error.message)) throw error;
+      }
+    }
+    if (found?.id && found.project) {
+      if (flagProject && found.project !== flagProject) throw new CliError(`${value} is not in project '${projectFlag}'.`, 3);
+      resolved.push({ id: found.id, label: `${value.toUpperCase()} ${found.name ?? ""}`.trim(), projectId: found.project });
+      continue;
+    }
+    const projectId = flagProject ?? (await pickProject(api, key?.[1]));
+    resolved.push({ ...(await pickIssue(api, projectId, value)), projectId });
+  }
+  return resolved;
+}
+
+// Applies one change to every issue. Payloads are built before the first write, so a bad state, label or
+// assignee changes nothing. A failed write is reported and the rest still run; any failure exits 1.
+async function updateIssues(api: Plane, issues: ResolvedIssue[], buildFor: (projectId: string) => Promise<JsonObject>, json: boolean): Promise<void> {
+  const payloads = new Map<string, JsonObject>();
+  for (const { projectId } of issues) {
+    if (!payloads.has(projectId)) payloads.set(projectId, await buildFor(projectId));
+  }
+
+  const updated: { label: string; projectId: string; data: JsonValue }[] = [];
+  for (const { id, label, projectId } of issues) {
+    try {
+      updated.push({ label, projectId, data: await api.updateIssue(projectId, id, payloads.get(projectId) ?? {}) });
+    } catch (error) {
+      if (!(error instanceof CliError)) throw error;
+      printError(`FAILED ${label}: ${error.message}`);
+    }
+  }
+
+  if (json) {
+    if (issues.length > 1) printJson(updated.map(({ data }) => data));
+    else if (updated[0]) printJson(updated[0].data);
+  } else if (updated.length > 0) {
+    // The update response is what the server saved, but with ids for state and assignees.
+    const names = new Map<string, string>();
+    for (const projectId of payloads.keys()) {
+      for (const state of results<State>(await api.states(projectId))) names.set(state.id ?? "", state.name ?? "");
+    }
+    for (const member of (await api.allMembers()).map(flattenMember)) names.set(member.id ?? "", member.display_name ?? "");
+    for (const { label, data } of updated) {
+      const { state, assignees } = data as { state?: string; assignees?: string[] };
+      const people = (assignees ?? []).map((id) => names.get(id) ?? id).join(", ");
+      print(`${label}  [${names.get(state ?? "") ?? state ?? ""}]  ${people || "unassigned"}`);
+    }
+  }
+  if (updated.length < issues.length) throw new CliError(`${issues.length - updated.length} of ${issues.length} updates failed.`);
 }
 
 async function uploadToBucket(uploadData: UploadData | undefined, file: ReturnType<typeof Bun.file>, name: string): Promise<void> {
@@ -639,13 +843,22 @@ async function buildPayload(args: ParsedCliArgs, api: Plane, projectId: string, 
   }
 
   if (state !== undefined) payload.state = (await pickState(api, projectId, state)) ?? "";
-  if (assignees !== undefined) payload.assignees = rejectEmpty(assignees, "--assignee");
-  if (labels !== undefined) payload.labels = rejectEmpty(labels, "--label");
+  if (assignees !== undefined) payload.assignees = await pickMembers(api, assignees);
+  if (labels !== undefined) payload.labels = await pickLabels(api, projectId, labels);
   if (startDate !== undefined) payload.start_date = startDate;
   if (targetDate !== undefined) payload.target_date = targetDate;
 
   if (Object.keys(payload).length === 0) throw new CliError("No fields to send.", 2);
   return payload;
+}
+
+// All text output goes through these two, because names and messages from the server are untrusted.
+function print(text: string): void {
+  console.log(stripControls(text));
+}
+
+function printError(text: string): void {
+  console.error(stripControls(text));
 }
 
 function printJson(data: JsonValue): void {
@@ -654,9 +867,9 @@ function printJson(data: JsonValue): void {
 
 function printProjects(data: PlaneList<Project>): void {
   for (const project of results<Project>(data)) {
-    console.log(`${String(project.identifier ?? "").padEnd(10)} ${project.id}  ${project.name}`);
+    print(`${String(project.identifier ?? "").padEnd(10)} ${project.id}  ${project.name}`);
   }
-  if (data.next_page_results) console.error(`next_cursor=${data.next_cursor}`);
+  if (data.next_page_results) printError(`next_cursor=${data.next_cursor}`);
 }
 
 function flattenMember(entry: Member): Member {
@@ -673,7 +886,7 @@ export function matchMembers(members: Member[], search?: string): Member[] {
 
 function printMembers(members: Member[]): void {
   for (const member of members) {
-    console.log(`${String(member.display_name ?? "").padEnd(20)} ${member.id}  ${member.email ?? ""}`);
+    print(`${String(member.display_name ?? "").padEnd(20)} ${member.id}  ${member.email ?? ""}`);
   }
 }
 
@@ -687,23 +900,37 @@ function printIssues(data: PlaneList<Issue>): void {
     const projectIdentifier = issue.project__identifier ?? issue.project_identifier;
     const prefix = projectIdentifier ? `${projectIdentifier}-` : "";
     const ident = `${prefix}${issue.sequence_id ?? ""}`;
-    console.log(
+    print(
       `${ident.padEnd(12)} ${issue.id}  ${stateName(issue.state).padEnd(16)} ${String(issue.priority ?? "").padEnd(7)} ${issue.name}`,
     );
   }
-  if (data.next_page_results) console.error(`next_cursor=${data.next_cursor}`);
+  if (data.next_page_results) printError(`next_cursor=${data.next_cursor}`);
+}
+
+function shortTime(value?: string): string {
+  return (value ?? "").slice(0, 16).replace("T", " ");
+}
+
+function printIssueDetail(label: string, issue: IssueDetail, attachments: Attachment[], commentCount: number): void {
+  const list = (items: (string | undefined)[]) => items.filter(Boolean).join(", ") || "none";
+  print(label);
+  print(`State: ${stateName(issue.state)} | Priority: ${issue.priority ?? "none"} | Assignees: ${list((issue.assignees ?? []).map((user) => user.display_name))} | Labels: ${list((issue.labels ?? []).map((item) => item.name))}`);
+  print(`Start: ${issue.start_date ?? "-"} | Due: ${issue.target_date ?? "-"} | Created: ${shortTime(issue.created_at)} | Updated: ${shortTime(issue.updated_at)}`);
+  print(`\n${htmlToText(issue.description_html ?? "") || "(no description)"}`);
+  print(`\nAttachments: ${attachments.length} | Comments: ${commentCount}`);
+  printAttachments(attachments);
 }
 
 function printStates(data: PlaneList<State>): void {
   for (const state of results<State>(data)) {
-    console.log(`${String(state.name ?? "").padEnd(20)} ${state.id}  ${state.group ?? ""}`);
+    print(`${String(state.name ?? "").padEnd(20)} ${state.id}  ${state.group ?? ""}`);
   }
 }
 
 function printAttachments(attachments: Attachment[], paths?: string[]): void {
   attachments.forEach((attachment, index) => {
     const { name, size, type } = attachment.attributes ?? {};
-    console.log(`${attachment.id}  ${String(size ?? "").padStart(9)}  ${String(type ?? "").padEnd(24)} ${paths?.[index] ?? name ?? ""}`);
+    print(`${attachment.id}  ${String(size ?? "").padStart(9)}  ${String(type ?? "").padEnd(24)} ${paths?.[index] ?? name ?? ""}`);
   });
 }
 
@@ -716,24 +943,40 @@ Usage:
   plane [--json] members [SEARCH] [--per-page N] [--cursor CURSOR]
   plane [--json] states --project PROJECT
   plane [--json] issues list [--project PROJECT] [--per-page N] [--cursor CURSOR]
-  plane [--json] issues mine [--project PROJECT] [--assignee USER_UUID]
+  plane [--json] issues list [--project PROJECT] [--state STATE] [--label LABEL] [--assignee USER] [--open] [--all]
+  plane [--json] issues mine [--project PROJECT] [--assignee USER]
   plane [--json] issues search QUERY [--project PROJECT] [--limit N]
   plane [--json] issues get ISSUE [--project PROJECT]
   plane [--json] issues create [--project PROJECT] --name NAME [fields]
-  plane [--json] issues update ISSUE [--project PROJECT] [fields]
-  plane [--json] issues state ISSUE STATE [--project PROJECT]
+  plane [--json] issues update ISSUE... [--project PROJECT] [fields]
+  plane [--json] issues state ISSUE... STATE [--project PROJECT]
+  plane [--json] issues comment ISSUE TEXT [--project PROJECT]
+  plane [--json] issues comment ISSUE --file FILE.md [--project PROJECT]
+  plane [--json] issues comments ISSUE [--project PROJECT]
   plane [--json] issues attach ISSUE FILE [--project PROJECT] [--type MIME]
   plane [--json] issues attachments ISSUE [--project PROJECT] [--download DIR]
   plane [--json] issues delete ISSUE [--project PROJECT]
   plane [--json] issues key PROJECT-123
   plane [--json] issues advanced-search --json-body JSON
 
+ISSUE is a key (DEMO-123, project taken from the prefix), a UUID, or text matching one issue.
+ISSUE... takes several keys or UUIDs; each is resolved before anything is changed.
+
+List filters (each walks every page):
+  --state STATE          state name, or a group: backlog, unstarted, started, completed, cancelled
+  --label LABEL          repeatable, any match
+  --assignee USER        repeatable, any match
+  --open                 leave out completed and cancelled states
+  --all                  every page, no filter
+
+Comments are Markdown. --file - reads stdin; use --file for text that starts with a dash.
+
 Fields:
   --description TEXT
   --priority urgent|high|medium|low|none
   --state STATE
-  --assignee USER_UUID   repeatable
-  --label LABEL_UUID     repeatable
+  --assignee USER        repeatable; me, display name, email, full name or UUID; replaces current assignees
+  --label LABEL          repeatable; name or UUID; replaces current labels
   --start-date YYYY-MM-DD
   --target-date YYYY-MM-DD
   --type MIME            attach only; defaults to detection from the file extension
@@ -799,7 +1042,7 @@ async function main(): Promise<void> {
   const rawArgs = process.argv.slice(2);
   const parsed = parseCliArgs(rawArgs);
   if (rawArgs.length === 0 || hasFlag(parsed, "--help")) {
-    console.log(usage());
+    print(usage());
     return;
   }
 
@@ -835,7 +1078,7 @@ async function main(): Promise<void> {
     const data = await api.members(parseNumber(getFlag(parsed, "--per-page"), 100, "--per-page"), getFlag(parsed, "--cursor"));
     const members = results<Member>(data).map(flattenMember);
     json ? printJson(members as JsonValue) : printMembers(members);
-    if (data.next_page_results) console.error(`next_cursor=${data.next_cursor}`);
+    if (data.next_page_results) printError(`next_cursor=${data.next_cursor}`);
     return;
   }
 
@@ -859,9 +1102,7 @@ async function main(): Promise<void> {
   }
 
   if (issueCmd === "mine") {
-    const me = await api.me() as JsonObject;
-    const assigneeId = getRepeatFlag(parsed, "--assignee")?.[0] ?? String(me.id ?? "");
-    if (!assigneeId) throw new CliError("Could not resolve current user id. Pass --assignee USER_UUID.", 4);
+    const [assigneeId] = await pickMembers(api, [getRepeatFlag(parsed, "--assignee")?.[0] ?? "me"]);
     const projectValue = getFlag(parsed, "--project");
     const projectId = projectValue ? await pickProject(api, projectValue) : undefined;
     const data = await api.assignedIssues(assigneeId, {
@@ -872,55 +1113,124 @@ async function main(): Promise<void> {
     return;
   }
 
-  const projectId = await pickProject(api, getFlag(parsed, "--project"));
+  const projectFlag = getFlag(parsed, "--project");
 
   if (issueCmd === "list") {
-    const data = await api.issues(
-      projectId,
-      parseNumber(getFlag(parsed, "--per-page"), 20, "--per-page"),
-      getFlag(parsed, "--cursor"),
-    );
+    const walksAll = ["state", "label", "assignee", "open", "all"].some((flag) => parsed.values[flag] !== undefined);
+    if (walksAll) {
+      for (const flag of ["per-page", "cursor"]) {
+        if (parsed.values[flag] !== undefined) throw new CliError(`issues list with a filter or --all does not accept --${flag} (it walks all pages)`, 2);
+      }
+    }
+    const projectId = await pickProject(api, projectFlag);
+    const { identifier } = await api.project(projectId);
+
+    let data: PlaneList<Issue>;
+    if (walksAll) {
+      const state = getFlag(parsed, "--state");
+      const labels = getRepeatFlag(parsed, "--label");
+      const assignees = getRepeatFlag(parsed, "--assignee");
+      const filter: IssueFilter = {
+        stateIds: state === undefined ? undefined : await pickStates(api, projectId, state),
+        labelIds: labels && await pickLabels(api, projectId, labels),
+        assigneeIds: assignees && await pickMembers(api, assignees),
+        open: hasFlag(parsed, "--open"),
+      };
+      const issues = filterIssues(await api.allProjectIssues(projectId), filter);
+      data = { count: issues.length, total_count: issues.length, total_results: issues.length, next_page_results: false, results: issues };
+      if (issues.length === 0) printError("No issues matched.");
+    } else {
+      data = await api.issues(
+        projectId,
+        parseNumber(getFlag(parsed, "--per-page"), 20, "--per-page"),
+        getFlag(parsed, "--cursor"),
+      );
+    }
+    // List rows carry no project identifier, and a bare number is not a usable key.
+    data = { ...data, results: results<Issue>(data).map((issue) => ({ ...issue, project__identifier: identifier })) };
     json ? printJson(data as JsonValue) : printIssues(data);
     return;
   }
 
   if (issueCmd === "search") {
     const query = positional.join(" ");
+    const projectId = await pickProject(api, projectFlag);
     const data = await api.searchIssues(query, projectId, parseNumber(getFlag(parsed, "--limit"), 10, "--limit"));
     json ? printJson(data as JsonValue) : printIssues(data);
     return;
   }
 
   if (issueCmd === "get") {
-    const { id: issueId } = await pickIssue(api, projectId, positional[0]);
-    printJson(await api.issueDetail(projectId, issueId));
+    const [{ id: issueId, label, projectId }] = await resolveIssues(api, positional, projectFlag);
+    if (json) {
+      printJson(await api.issueDetail(projectId, issueId));
+      return;
+    }
+    const [detail, attachments, comments] = await Promise.all([
+      api.issueDetail(projectId, issueId),
+      api.issueAttachments(projectId, issueId),
+      api.issueComments(projectId, issueId),
+    ]);
+    printIssueDetail(label, detail as IssueDetail, results<Attachment>(attachments), comments.length);
     return;
   }
 
   if (issueCmd === "create") {
+    const projectId = await pickProject(api, projectFlag);
     const payload = await buildPayload(parsed, api, projectId, true);
     printJson(await api.createIssue(projectId, payload));
     return;
   }
 
   if (issueCmd === "update") {
-    const { id: issueId } = await pickIssue(api, projectId, positional[0]);
-    const payload = await buildPayload(parsed, api, projectId);
-    printJson(await api.updateIssue(projectId, issueId, payload));
+    for (const flag of ["name", "description"]) {
+      if (positional.length > 1 && parsed.values[flag] !== undefined) throw new CliError(`--${flag} takes one issue; it would overwrite all ${positional.length}`, 2);
+    }
+    const issues = await resolveIssues(api, positional, projectFlag);
+    await updateIssues(api, issues, (projectId) => buildPayload(parsed, api, projectId), json);
     return;
   }
 
   if (issueCmd === "state") {
-    const [issue, state] = positional;
-    const { id: issueId } = await pickIssue(api, projectId, issue);
-    const stateId = await pickState(api, projectId, state);
-    printJson(await api.updateIssue(projectId, issueId, { state: stateId ?? "" }));
+    const issues = await resolveIssues(api, positional.slice(0, -1), projectFlag);
+    await updateIssues(api, issues, async (projectId) => ({ state: (await pickState(api, projectId, positional.at(-1))) ?? "" }), json);
+    return;
+  }
+
+  if (issueCmd === "comment") {
+    const [issue, text] = positional;
+    const path = getFlag(parsed, "--file");
+    if ((text === undefined) === (path === undefined)) throw new CliError("issues comment needs either TEXT or --file", 2);
+    const file = path === "-" ? Bun.stdin : Bun.file(path ?? "");
+    if (path !== undefined && path !== "-" && !(await file.exists())) throw new CliError(`File not found: ${path}`);
+    const markdown = text ?? await file.text();
+    if (!markdown.trim()) throw new CliError("Refusing to post an empty comment.", 2);
+
+    const [{ id: issueId, label, projectId }] = await resolveIssues(api, [issue], projectFlag);
+    const comment = await api.createIssueComment(projectId, issueId, markdownToHtml(markdown));
+    json ? printJson(comment as JsonValue) : print(`commented on ${label} id=${comment.id}`);
+    return;
+  }
+
+  if (issueCmd === "comments") {
+    const [{ id: issueId, projectId }] = await resolveIssues(api, positional, projectFlag);
+    const comments = await api.issueComments(projectId, issueId);
+    comments.sort((left, right) => (left.created_at ?? "").localeCompare(right.created_at ?? ""));
+    if (json) {
+      printJson(comments as JsonValue);
+      return;
+    }
+    if (comments.length === 0) return;
+    const names = new Map((await api.allMembers()).map(flattenMember).map((member) => [member.id, member.display_name]));
+    print(comments
+      .map((comment) => `${shortTime(comment.created_at)}  ${names.get(comment.actor) ?? comment.actor ?? ""}\n${htmlToText(comment.comment_html ?? "")}`)
+      .join("\n\n"));
     return;
   }
 
   if (issueCmd === "attach") {
     const [issue, filePath] = positional;
-    const { id: issueId } = await pickIssue(api, projectId, issue);
+    const [{ id: issueId, projectId }] = await resolveIssues(api, [issue], projectFlag);
 
     const file = Bun.file(filePath);
     if (!(await file.exists())) throw new CliError(`File not found: ${filePath}`);
@@ -937,14 +1247,14 @@ async function main(): Promise<void> {
     if (!assetId) throw new CliError("Attachment API returned no asset id; upload not confirmed.");
     await api.completeIssueAttachment(projectId, issueId, assetId);
 
-    json ? printJson((created.attachment ?? { asset_id: created.asset_id }) as JsonValue) : console.log(`attached ${name} (${type}, ${file.size} bytes) id=${assetId}`);
+    json ? printJson((created.attachment ?? { asset_id: created.asset_id }) as JsonValue) : print(`attached ${name} (${type}, ${file.size} bytes) id=${assetId}`);
     return;
   }
 
   if (issueCmd === "attachments") {
     const dir = getFlag(parsed, "--download");
     if (dir === "") throw new CliError("--download must not be empty", 2);
-    const { id: issueId } = await pickIssue(api, projectId, positional[0]);
+    const [{ id: issueId, projectId }] = await resolveIssues(api, positional, projectFlag);
 
     const attachments = results<Attachment>(await api.issueAttachments(projectId, issueId));
     const paths = dir ? await downloadAttachments(api, projectId, issueId, attachments, dir) : undefined;
@@ -956,10 +1266,10 @@ async function main(): Promise<void> {
   }
 
   if (issueCmd === "delete") {
-    const picked = await pickIssue(api, projectId, positional[0]);
-    const ok = await confirm(`delete issues ${picked.label} (project=${getFlag(parsed, "--project") ?? projectId})?`);
+    const [picked] = await resolveIssues(api, positional, projectFlag);
+    const ok = await confirm(`delete issues ${picked.label} (project=${projectFlag ?? picked.projectId})?`);
     if (!ok) throw new CliError("Aborted.");
-    printJson(await api.deleteIssue(projectId, picked.id));
+    printJson(await api.deleteIssue(picked.projectId, picked.id));
     return;
   }
 
@@ -969,7 +1279,7 @@ async function main(): Promise<void> {
 function run(): void {
   main().catch((error) => {
     if (error instanceof CliError) {
-      console.error(error.message);
+      printError(error.message);
       process.exit(error.exitCode);
     }
     console.error(error);
