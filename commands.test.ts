@@ -153,8 +153,27 @@ test("text output drops terminal escapes from names and descriptions", async () 
   expect(stripControls(htmlToText("<p>a&#27;[31mb&#x9b;c</p>"))).toBe("a[31mbc");
 });
 
+test("delete prompt shows the name on one line without escapes, and n aborts", async () => {
+  let screen = "";
+  const child = Bun.spawn(["bun", join(import.meta.dir, "plane.ts"), "issues", "delete", "DEMO-2"], {
+    cwd: tmpdir(),
+    env: { PATH: process.env.PATH, PLANE_BASE_URL: server.url.origin, PLANE_WORKSPACE: "demo", PLANE_API_TOKEN: "test" },
+    terminal: {
+      data(terminal, chunk) {
+        const answered = screen.includes("[y/N]");
+        screen += new TextDecoder().decode(chunk);
+        if (!answered && screen.includes("[y/N]")) terminal.write("n\n");
+      },
+    },
+  });
+  expect(await child.exited).toBe(1);
+  expect(screen).toContain("delete issues DEMO-2 Issue[2J 2 (project=");
+  expect(screen).not.toContain("\u001b[2J");
+  expect(writes).toEqual([]);
+});
+
 test("markdownToHtml drops unsafe link targets and keeps normal ones", () => {
-  for (const target of ["javascript:alert(1)", "JaVa&#x0A;script:x", "java%0Ascript:x", "data:text/html,x", "vbscript:x"]) {
+  for (const target of ["javascript:alert(1)", "JaVa&#x0A;script:x", "java%0Ascript:x", "data:text/html,x", "vbscript:x", "javascript&colon;alert(1)", "java&Tab;script:x"]) {
     expect(markdownToHtml(`[a](${target})`)).toBe("<p><a>a</a></p>");
   }
   expect(markdownToHtml("![i](data:text/html,x)")).not.toContain("data:");

@@ -19,7 +19,10 @@ function isSafeTarget(target: string): boolean {
   } catch {
     // A stray % is legal in a link; check it as written.
   }
-  const scheme = /^([^/?#]*?):/.exec(decoded.replace(/[\s\u0000-\u001f\u007f-\u009f]/g, ""))?.[1];
+  const compact = decoded.replace(/[\s\u0000-\u001f\u007f-\u009f]/g, "");
+  // A browser knows more named entities than decodeEntities (&colon; is ":"), so one left before the path is refused.
+  if (/^[^/?#]*&[a-z][a-z0-9]*;/i.test(compact)) return false;
+  const scheme = /^([^/?#]*?):/.exec(compact)?.[1];
   return scheme === undefined || /^(?:https?|mailto)$/i.test(scheme);
 }
 

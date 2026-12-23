@@ -190,7 +190,8 @@ async function confirm(message: string): Promise<boolean> {
   if (!process.stdin.isTTY) {
     throw new CliError(`Refusing destructive op in non-interactive mode. Pass --yes to skip the prompt.\nWould have asked: ${message}`);
   }
-  process.stderr.write(`${message} [y/N] `);
+  // One line only: a ticket name must not be able to redraw or push away the question.
+  process.stderr.write(`${stripControls(message).replace(/\s+/g, " ")} [y/N] `);
   for await (const line of console) {
     return /^y(es)?$/i.test(String(line).trim());
   }
