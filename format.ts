@@ -8,8 +8,14 @@ const BLOCK_TAG = / ?(<\/?(?:p|div|h[1-6]|ul|ol|li|blockquote|table|thead|tbody|
 export function markdownToHtml(markdown: string): string {
   return Bun.markdown.html(markdown, { noHtmlBlocks: true, noHtmlSpans: true, autolinks: true })
     .replace(/(<(?:a|img)\b[^>]*?) (?:href|src)="([^"]*)"/gi, (match, before, target) => (isSafeTarget(target) ? match : before))
+    .replace(/<ul>(?=\s*<li class="task-list-item">)/g, '<ul data-type="taskList">')
+    .replace(TASK_ITEM, (_, checked) => `<li data-type="taskItem" data-checked="${Boolean(checked)}">`)
     .trim();
 }
+
+// The renderer's task item. Plane's editor keeps a task list only in its own form (data-type on the list and
+// its items); given this one it shows an empty bullet above the checklist.
+const TASK_ITEM = /<li class="task-list-item"><input type="checkbox" class="task-list-item-checkbox" disabled( checked)?>/g;
 
 // Browsers ignore whitespace and control characters inside a scheme, so they are dropped before the check.
 function isSafeTarget(target: string): boolean {
