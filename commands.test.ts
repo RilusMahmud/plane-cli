@@ -138,10 +138,13 @@ describe("--description-file", () => {
     expect(writes.map(({ body }) => body.description_html)).toEqual([html, html]);
   });
 
-  test("refuses --description next to it, several issues, and a missing file", async () => {
+  test("refuses --description next to it, several issues, a missing file and an empty file", async () => {
     expect((await plane("issues", "update", "DEMO-1", "--description", "x", "--description-file", file)).code).toBe(2);
     expect((await plane("issues", "update", "DEMO-1", "DEMO-2", "--description-file", file)).code).toBe(2);
-    expect((await plane("issues", "update", "DEMO-1", "--description-file", `${file}.missing`)).code).toBe(1);
+    const missing = await plane("issues", "update", "DEMO-1", "--description-file", `${file}.missing`);
+    expect([missing.code, missing.err]).toEqual([1, expect.stringContaining("File not found")]);
+    await Bun.write(file, " \n");
+    expect((await plane("issues", "update", "DEMO-1", "--description-file", file)).code).toBe(2);
     expect(writes).toEqual([]);
   });
 });

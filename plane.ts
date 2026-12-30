@@ -863,7 +863,9 @@ async function buildPayload(args: ParsedCliArgs, api: Plane, projectId: string, 
     payload.description_stripped = description ?? "";
   }
   if (descriptionFile !== undefined) {
-    const html = markdownToHtml(await readTextFile(descriptionFile));
+    const markdown = await readTextFile(descriptionFile);
+    if (!markdown.trim()) throw new CliError('Refusing to send an empty description file; use --description "" to clear it.', 2);
+    const html = markdownToHtml(markdown);
     payload.description_html = html;
     payload.description_stripped = htmlToText(html);
   }
