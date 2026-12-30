@@ -43,6 +43,7 @@ PLANE_API_TOKEN=plane_api_...
 ./plane.ts issues search "routing" --project DEMO
 ./plane.ts issues get DEMO-123             # readable text; --json for the full object
 ./plane.ts issues create --project DEMO --name "Fix login redirect" --description "Loop after OAuth callback" --priority medium --state Todo
+./plane.ts issues create --project DEMO --name "Fix login redirect" --description-file ticket.md
 ./plane.ts issues update DEMO-123 DEMO-124 --state QA --assignee jane
 ./plane.ts issues state DEMO-123 DEMO-124 "Done"
 ./plane.ts issues comment DEMO-123 "Verified on **staging**"
@@ -69,7 +70,9 @@ Project values can be a project UUID, identifier, or exact project name. State v
 
 `issues list` filters (`--state`, `--label`, `--assignee`, `--open`) and `--all` walk every page and filter client-side, because the server ignores these as query parameters. `--state` also accepts a group (`backlog`, `unstarted`, `started`, `completed`, `cancelled`); `--open` leaves out completed and cancelled. Repeated values of one flag match any; different flags must all match. `--per-page` and `--cursor` are rejected next to them.
 
-`issues update` and `issues state` accept several keys or UUIDs. Every issue, state, name and label is resolved before the first write, so a typo changes nothing. If a write then fails it is reported, the rest still run, and the exit code is 1. `--name` and `--description` take a single issue. With `--json`, one issue prints an object and several print an array.
+`issues update` and `issues state` accept several keys or UUIDs. Every issue, state, name and label is resolved before the first write, so a typo changes nothing. If a write then fails it is reported, the rest still run, and the exit code is 1. `--name`, `--description` and `--description-file` take a single issue. With `--json`, one issue prints an object and several print an array.
+
+On `create` and `update`, `--description` is plain text and `--description-file` (`-` for stdin) is Markdown, converted the same way as a comment. Use one or the other. An empty file is refused; `--description ""` clears the description.
 
 `issues comment` takes Markdown as an argument or from `--file` (`-` for stdin) and posts it as HTML; raw HTML in the text is escaped. `issues comments` prints them oldest first.
 
