@@ -228,6 +228,14 @@ test("markdownToHtml drops unsafe link targets and keeps normal ones", () => {
   }
 });
 
+test("markdownToHtml writes task lists the way Plane's editor stores them", () => {
+  expect(markdownToHtml("- [ ] one\n- [x] two `c`")).toBe(
+    '<ul data-type="taskList">\n<li data-type="taskItem" data-checked="false">one</li>\n<li data-type="taskItem" data-checked="true">two <code>c</code></li>\n</ul>',
+  );
+  expect(markdownToHtml("- plain\n- other")).toBe("<ul>\n<li>plain</li>\n<li>other</li>\n</ul>");
+  expect(markdownToHtml('`<li class="task-list-item">`')).not.toContain("data-type");
+});
+
 test("htmlToText keeps lists, links, tables, code and image markers", () => {
   const html = markdownToHtml("# Title\n\nSee [docs](https://x.test/a)\n\n- one\n- two\n\n|a|b|\n|-|-|\n|1|2|\n\n```\nif x:\n  y\n```");
   expect(htmlToText(html)).toBe("Title\nSee docs (https://x.test/a)\n- one\n- two\n\na | b\n1 | 2\n\nif x:\n  y");
