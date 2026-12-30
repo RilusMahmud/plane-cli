@@ -127,6 +127,25 @@ describe("bulk updates", () => {
   });
 });
 
+describe("--description-file", () => {
+  const file = join(tmpdir(), `plane-cli-description-${process.pid}.md`);
+
+  test("sends Markdown as HTML on create and update", async () => {
+    await Bun.write(file, "## Steps\n\n- one\n\n<b>raw</b>");
+    const html = "<h2>Steps</h2>\n<ul>\n<li>one</li>\n</ul>\n<p>&lt;b&gt;raw&lt;/b&gt;</p>";
+    expect((await plane("issues", "create", "--project", "DEMO", "--name", "N", "--description-file", file)).code).toBe(0);
+    expect((await plane("issues", "update", "DEMO-1", "--description-file", file)).code).toBe(0);
+    expect(writes.map(({ body }) => body.description_html)).toEqual([html, html]);
+  });
+
+  test("refuses --description next to it, several issues, and a missing file", async () => {
+    expect((await plane("issues", "update", "DEMO-1", "--description", "x", "--description-file", file)).code).toBe(2);
+    expect((await plane("issues", "update", "DEMO-1", "DEMO-2", "--description-file", file)).code).toBe(2);
+    expect((await plane("issues", "update", "DEMO-1", "--description-file", `${file}.missing`)).code).toBe(1);
+    expect(writes).toEqual([]);
+  });
+});
+
 describe("comments", () => {
   test("posts Markdown as HTML", async () => {
     expect((await plane("issues", "comment", "DEMO-1", "**ok** <b>")).code).toBe(0);

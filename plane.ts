@@ -142,8 +142,8 @@ const COMMANDS: Record<string, CommandSpec> = {
   "issues mine": { flags: ["project", "assignee"], maxArgs: 0 },
   "issues search": { flags: ["project", "limit"], minArgs: 1, joinsPositionals: true },
   "issues get": { flags: ["project"], minArgs: 1, maxArgs: 1 },
-  "issues create": { flags: ["project", "name", "description", "priority", "state", "assignee", "label", "start-date", "target-date"], maxArgs: 0 },
-  "issues update": { flags: ["project", "name", "description", "priority", "state", "assignee", "label", "start-date", "target-date"], minArgs: 1 },
+  "issues create": { flags: ["project", "name", "description", "description-file", "priority", "state", "assignee", "label", "start-date", "target-date"], maxArgs: 0 },
+  "issues update": { flags: ["project", "name", "description", "description-file", "priority", "state", "assignee", "label", "start-date", "target-date"], minArgs: 1 },
   "issues state": { flags: ["project"], minArgs: 2 },
   "issues comment": { flags: ["project", "file"], minArgs: 1, maxArgs: 2 },
   "issues comments": { flags: ["project"], minArgs: 1, maxArgs: 1 },
@@ -165,6 +165,7 @@ const FLAG_OPTIONS = {
   limit: { type: "string" },
   name: { type: "string" },
   description: { type: "string" },
+  "description-file": { type: "string" },
   priority: { type: "string" },
   state: { type: "string" },
   assignee: { type: "string", multiple: true },
@@ -796,6 +797,13 @@ function textToHtml(value: string): string {
     .join("");
 }
 
+// Text of a file named by a flag; "-" is stdin.
+async function readTextFile(path: string): Promise<string> {
+  const file = path === "-" ? Bun.stdin : Bun.file(path);
+  if (path !== "-" && !(await file.exists())) throw new CliError(`File not found: ${path}`);
+  return file.text();
+}
+
 function parseCliArgs(args: string[]): ParsedCliArgs {
   try {
     return parseArgs({ args, options: FLAG_OPTIONS, allowPositionals: true, strict: true }) as ParsedCliArgs;
@@ -834,6 +842,7 @@ async function buildPayload(args: ParsedCliArgs, api: Plane, projectId: string, 
   const payload: JsonObject = {};
   const name = getFlag(args, "--name");
   const description = getFlag(args, "--description");
+  const descriptionFile = getFlag(args, "--description-file");
   const priority = getFlag(args, "--priority");
   const state = getFlag(args, "--state");
   const assignees = getRepeatFlag(args, "--assignee");
@@ -848,9 +857,15 @@ async function buildPayload(args: ParsedCliArgs, api: Plane, projectId: string, 
     throw new CliError("--name is required", 2);
   }
 
+  if (description !== undefined && descriptionFile !== undefined) throw new CliError("Use either --description or --description-file", 2);
   if (hasValue(args, "--description")) {
     payload.description_html = textToHtml(description ?? "");
     payload.description_stripped = description ?? "";
+  }
+  if (descriptionFile !== undefined) {
+    const html = markdownToHtml(await readTextFile(descriptionFile));
+    payload.description_html = html;
+    payload.description_stripped = htmlToText(html);
   }
 
   if (priority !== undefined) {
@@ -1003,7 +1018,8 @@ List filters (each walks every page):
 Comments are Markdown. --file - reads stdin; use --file for text that starts with a dash.
 
 Fields:
-  --description TEXT
+  --description TEXT     plain text, one paragraph per line
+  --description-file FILE.md   Markdown; - reads stdin
   --priority urgent|high|medium|low|none
   --state STATE
   --assignee USER        repeatable; me, display name, email, full name or UUID; replaces current assignees
@@ -1214,7 +1230,7 @@ async function main(): Promise<void> {
   }
 
   if (issueCmd === "update") {
-    for (const flag of ["name", "description"]) {
+    for (const flag of ["name", "description", "description-file"]) {
       if (positional.length > 1 && parsed.values[flag] !== undefined) throw new CliError(`--${flag} takes one issue; it would overwrite all ${positional.length}`, 2);
     }
     const issues = await resolveIssues(api, positional, projectFlag);
@@ -1232,9 +1248,7 @@ async function main(): Promise<void> {
     const [issue, text] = positional;
     const path = getFlag(parsed, "--file");
     if ((text === undefined) === (path === undefined)) throw new CliError("issues comment needs either TEXT or --file", 2);
-    const file = path === "-" ? Bun.stdin : Bun.file(path ?? "");
-    if (path !== undefined && path !== "-" && !(await file.exists())) throw new CliError(`File not found: ${path}`);
-    const markdown = text ?? await file.text();
+    const markdown = text ?? await readTextFile(path ?? "");
     if (!markdown.trim()) throw new CliError("Refusing to post an empty comment.", 2);
 
     const [{ id: issueId, label, projectId }] = await resolveIssues(api, [issue], projectFlag);
